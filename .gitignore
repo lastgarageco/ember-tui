@@ -1,0 +1,23 @@
+# Binaries
+ember-tui
+ember-tui.exe
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/bin/
+/dist/
+
+# Test / coverage
+*.test
+*.out
+
+# Local config & secrets
+config.toml
+.env
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
