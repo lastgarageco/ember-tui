@@ -73,7 +73,7 @@ func TestLiveRESTAndWebSocketProtocol(t *testing.T) {
 
 		switch r.URL.Path {
 		case "/api/me":
-			_ = json.NewEncoder(w).Encode(Me{User: User{ID: "u1", Name: "Alice"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"user": Me{User: User{ID: "u1", Name: "Alice"}}})
 		case "/api/sidebar":
 			_ = json.NewEncoder(w).Encode(Sidebar{
 				Rooms: []Room{{ID: "r1", Kind: "open", Name: "general"}},
@@ -150,5 +150,73 @@ waitSent:
 		}
 	case <-deadline:
 		t.Fatal("timed out waiting for message.create frame")
+	}
+}
+
+func TestLoginAndErrors(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/session" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Origin") != srv.URL {
+			t.Errorf("missing/wrong Origin header: %q", r.Header.Get("Origin"))
+		}
+		if r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+			t.Errorf("missing/wrong Sec-Fetch-Site header: %q", r.Header.Get("Sec-Fetch-Site"))
+		}
+		var body struct {
+			EmailAddress string `json:"emailAddress"`
+			Password     string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		switch body.Password {
+		case "secret":
+			http.SetCookie(w, &http.Cookie{
+				Name:     "session_token",
+				Value:    "fresh-token-123",
+				Path:     "/",
+				HttpOnly: true,
+			})
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"user": Me{User: User{ID: "u1", Name: "Alice"}},
+			})
+		case "ratelimit":
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "sso":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(config.Config{WorkspaceURL: srv.URL})
+	defer c.Close()
+
+	me, tok, err := c.Login(context.Background(), "alice@example.com", "secret")
+	if err != nil {
+		t.Fatalf("Login success failed: %v", err)
+	}
+	if me.Name != "Alice" || tok != "fresh-token-123" {
+		t.Fatalf("unexpected login result: me=%+v tok=%q", me, tok)
+	}
+	if got := c.authHeaders().Get("Cookie"); got != "session_token=fresh-token-123" {
+		t.Fatalf("expected updated cookie header, got %q", got)
+	}
+
+	if _, _, err := c.Login(context.Background(), "alice@example.com", "wrong"); err == nil || !strings.Contains(err.Error(), "invalid email or password") {
+		t.Fatalf("expected invalid credentials error, got %v", err)
+	}
+	if _, _, err := c.Login(context.Background(), "alice@example.com", "ratelimit"); err == nil || !strings.Contains(err.Error(), "too many") {
+		t.Fatalf("expected rate limit error, got %v", err)
+	}
+	if _, _, err := c.Login(context.Background(), "alice@example.com", "sso"); err == nil || !strings.Contains(err.Error(), "SSO") {
+		t.Fatalf("expected SSO error, got %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -262,10 +263,13 @@ func (c *Client) Close() {
 }
 
 func (c *Client) authHeaders() http.Header {
+	c.mu.Lock()
+	token := c.cfg.Token
+	c.mu.Unlock()
 	h := make(http.Header)
 	origin := c.cfg.Origin()
 	h.Set("Origin", origin)
-	h.Set("Cookie", c.cfg.CookieName()+"="+c.cfg.Token)
+	h.Set("Cookie", c.cfg.CookieName()+"="+token)
 	h.Set("Sec-Fetch-Site", "same-origin")
 	h.Set("User-Agent", "ember-tui/0.1")
 	return h
@@ -280,16 +284,88 @@ func (c *Client) emit(ev Event) {
 	}
 }
 
+// Login authenticates with Ember using email and password via POST /api/session.
+// On success it stores the returned session token on the client and returns the user and token.
+func (c *Client) Login(ctx context.Context, email, password string) (Me, string, error) {
+	if c.cfg.Demo {
+		return c.demoMe, "demo-token", nil
+	}
+
+	payload, err := json.Marshal(map[string]string{
+		"emailAddress": email,
+		"password":     password,
+	})
+	if err != nil {
+		return Me{}, "", err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.WorkspaceURL+"/api/session", bytes.NewReader(payload))
+	if err != nil {
+		return Me{}, "", err
+	}
+	req.Header.Set("Origin", c.cfg.Origin())
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "ember-tui/0.1")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return Me{}, "", err
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusCreated:
+		// OK
+	case http.StatusUnauthorized:
+		return Me{}, "", fmt.Errorf("invalid email or password")
+	case http.StatusTooManyRequests:
+		return Me{}, "", fmt.Errorf("too many sign-in attempts; please try again later")
+	case http.StatusForbidden, http.StatusAccepted:
+		return Me{}, "", fmt.Errorf("password sign-in is not available for this account (SSO or Memberful required)")
+	default:
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return Me{}, "", fmt.Errorf("POST /api/session returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	cookieName := c.cfg.CookieName()
+	var token string
+	for _, ck := range resp.Cookies() {
+		if ck.Name == cookieName && ck.Value != "" {
+			token = ck.Value
+			break
+		}
+	}
+	if token == "" {
+		return Me{}, "", fmt.Errorf("sign-in succeeded but server did not return %s cookie", cookieName)
+	}
+
+	var res struct {
+		User Me `json:"user"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return Me{}, "", fmt.Errorf("decode session response: %w", err)
+	}
+
+	c.mu.Lock()
+	c.cfg.Token = token
+	c.mu.Unlock()
+	return res.User, token, nil
+}
+
 // GetMe fetches the currently authenticated user via GET /api/me.
 func (c *Client) GetMe(ctx context.Context) (Me, error) {
 	if c.cfg.Demo {
 		return c.demoMe, nil
 	}
-	var me Me
-	if err := c.getJSON(ctx, "/api/me", &me); err != nil {
-		return me, err
+	var res struct {
+		User Me `json:"user"`
 	}
-	return me, nil
+	if err := c.getJSON(ctx, "/api/me", &res); err != nil {
+		return Me{}, err
+	}
+	return res.User, nil
 }
 
 // ListRooms fetches the sidebar room list via GET /api/sidebar.

@@ -56,6 +56,45 @@ token = "file-token"
 	}
 }
 
+func TestLoadURLWithoutTokenStaysLiveAndSaveToken(t *testing.T) {
+	t.Setenv("EMBER_URL", "")
+	t.Setenv("EMBER_TOKEN", "")
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ember-tui", "config.toml")
+	t.Setenv("EMBER_CONFIG", path)
+
+	cfg, err := Load(Overrides{WorkspaceURL: "https://chat.example.com"})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Demo {
+		t.Fatalf("expected live mode when workspace_url is set without token")
+	}
+	if cfg.Token != "" {
+		t.Fatalf("expected empty token, got %q", cfg.Token)
+	}
+
+	if err := SaveToken(path, cfg.WorkspaceURL, "saved-tok"); err != nil {
+		t.Fatalf("SaveToken: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat saved config: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions, got %o", info.Mode().Perm())
+	}
+
+	reloaded, err := Load(Overrides{})
+	if err != nil {
+		t.Fatalf("reload Load: %v", err)
+	}
+	if reloaded.Token != "saved-tok" || reloaded.WorkspaceURL != "https://chat.example.com" {
+		t.Fatalf("unexpected reloaded config: %+v", reloaded)
+	}
+}
+
 func TestLoadFallsBackToDemo(t *testing.T) {
 	t.Setenv("EMBER_URL", "")
 	t.Setenv("EMBER_TOKEN", "")

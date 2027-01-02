@@ -109,12 +109,27 @@ func Load(overrides Overrides) (Config, error) {
 		cfg.WorkspaceURL = u.Scheme + "://" + u.Host
 	}
 
-	// Fall back gracefully to demo mode if no workspace URL or token is configured.
-	if cfg.WorkspaceURL == "" || cfg.Token == "" {
+	// Fall back gracefully to demo mode only when no workspace URL is configured.
+	// If a workspace URL is set without a token, main prompts for email/password login.
+	if cfg.WorkspaceURL == "" {
 		cfg.Demo = true
 	}
 
 	return cfg, nil
+}
+
+// SaveToken writes workspace_url and the session token to path with 0600 permissions.
+// Passwords are never written to disk.
+func SaveToken(path, workspaceURL, token string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create config dir %s: %w", dir, err)
+	}
+	content := fmt.Sprintf("workspace_url = %q\ntoken = %q\n", workspaceURL, token)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return fmt.Errorf("write config %s: %w", path, err)
+	}
+	return nil
 }
 
 // Origin returns the HTTP origin (scheme://host) of the workspace.
